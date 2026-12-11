@@ -20,12 +20,83 @@ resource "aws_internet_gateway" "this" {
   tags   = merge(local.tags, { Name = "${var.name}-igw" })
 }
 
-# TODO (Part 1): the rest of the network module (delete this TODO block when you are done).
-#   Use aws_vpc.this.id, aws_internet_gateway.this.id and local.azs, like the example above.
-#   - public subnets: one per zone, for_each over the zone names (NOT count), /24s from cidrsubnet()
-#   - private subnets: one per zone, for_each, other /24s
-#   - one public route table (0.0.0.0/0 -> internet gateway) with associations
-#   - ONLY when var.enable_nat is true: an Elastic IP, a NAT Gateway in the first public subnet, a private
-#     route table (0.0.0.0/0 -> NAT) and its associations. Use count = var.enable_nat ? 1 : 0.
-#     (A NAT Gateway costs money every hour: the default is off.)
-#   - tag everything Name = "${var.name}-..." and Environment = var.name
+
+# --- Public Subnets ---
+resource "aws_subnet" "public" {
+  for_each                = toset(local.azs)
+  vpc_id                  = aws_vpc.this.id
+  availability_zone       = each.key
+  map_public_ip_on_launch = true
+
+  # Berechnet ein /24-Subnetz basierend auf der Position der AZ (0, 1, 2)
+  cidr_block = cidrsubnet(var.cidr, 24 - tonumber(split("/", var.cidr)[1]), index(local.azs, each.key))
+
+  tags = merge(local.tags, { Name = "${var.name}-public-${each.key}" })
+}
+
+# --- Private Subnets ---
+resource "aws_subnet" "private" {
+  for_each          = toset(local.azs)
+  vpc_id            = aws_vpc.this.id
+  availability_zone = each.key
+
+  # Startet ab Index 10 (z. B. 10.10.10.0/24), damit es keine Überschneidung mit Public gibt
+  cidr_block = cidrsubnet(var.cidr, 24 - tonumber(split("/", var.cidr)[1]), index(local.azs, each.key) + 10)
+
+  tags = merge(local.tags, { Name = "${var.name}-private-${each.key}" })
+}
+
+# --- Public Route Table & Associations ---
+resource "aws_route_table" "public" {
+  vpc_id = aws_vpc.this.id
+
+  route {
+    cidr_block = "0.0.0.0/0"
+    gateway_id = aws_internet_gateway.this.id
+  }
+
+  tags = merge(local.tags, { Name = "${var.name}-public-rt" })
+}
+
+resource "aws_route_table_association" "public" {
+  for_each       = aws_subnet.public
+  subnet_id      = each.value.id
+  route_table_id = aws_route_table.public.id
+}
+
+# --- Optionales NAT Gateway (nur wenn var.enable_nat == true) ---
+resource "aws_eip" "nat" {
+  count  = var.enable_nat ? 1 : 0
+  domain = "vpc"
+
+  tags = merge(local.tags, { Name = "${var.name}-nat-eip" })
+}
+
+resource "aws_nat_gateway" "this" {
+  count         = var.enable_nat ? 1 : 0
+  allocation_id = aws_eip.nat[0].id
+  # Platziert das NAT-Gateway im ersten öffentlichen Subnetz
+  subnet_id = aws_subnet.public[local.azs[0]].id
+
+  tags       = merge(local.tags, { Name = "${var.name}-nat" })
+  depends_on = [aws_internet_gateway.this]
+}
+
+resource "aws_route_table" "private" {
+  count  = var.enable_nat ? 1 : 0
+  vpc_id = aws_vpc.this.id
+
+  route {
+    cidr_block     = "0.0.0.0/0"
+    nat_gateway_id = aws_nat_gateway.this[0].id
+  }
+
+  tags = merge(local.tags, { Name = "${var.name}-private-rt" })
+}
+
+resource "aws_route_table_association" "private" {
+  for_each       = var.enable_nat ? aws_subnet.private : {}
+  subnet_id      = each.value.id
+  route_table_id = aws_route_table.private[0].id
+}
+

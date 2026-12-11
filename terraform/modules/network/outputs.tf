@@ -1,2 +1,13 @@
-# TODO (Part 1): outputs a caller needs and nothing more:
-#   vpc_id, public_subnet_ids (a list), private_subnet_ids (a list).
+output "vpc_id" {
+  description = "create VPC"
+  value       = aws_vpc.this.id
+
+}
+output "public_subnet_ids" {
+  description = "create public subnets"
+  value       = values(aws_subnet.public)[*].id
+}
+output "private_subnet_ids" {
+  description = "create private subnets"
+  value       = values(aws_subnet.private)[*].id
+}
